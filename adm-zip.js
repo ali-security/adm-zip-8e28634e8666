@@ -89,6 +89,19 @@ module.exports = function (/**String*/ input, /** object */ options) {
         return join(".", normalize(sep + zipPath.split("\\").join(sep) + sep));
     }
 
+    // stats of an extraction target, or null when it does not exist yet. bigint keeps
+    // the inode exact: large Windows file ids lose precision as plain numbers
+    function statTarget(/**String*/ path) {
+        try {
+            return filetools.fs.statSync(path, { bigint: true });
+        } catch (err) {
+            return null; /* does not exist yet */
+        }
+    }
+
+    // identity of a file on disk (dev:ino), or null when the filesystem reports no inode
+    const fileId = (st) => (st && st.ino ? st.dev + ":" + st.ino : null);
+
     function filenameFilter(filterfn) {
         if (filterfn instanceof RegExp) {
             // if filter is RegExp wrap it
@@ -761,6 +774,10 @@ module.exports = function (/**String*/ input, /** object */ options) {
             overwrite = get_Bool(false, overwrite);
             if (!_zip) throw Utils.Errors.NO_ZIP();
 
+            // files created by this call (dev:ino). Catches entries that reach the same
+            // file through different spellings the archive check cannot see, e.g. "A"
+            // and "a" on a case-insensitive filesystem or NFC/NFD names on macOS
+            const written = new Set();
             _zip.entries.forEach(function (entry) {
                 var entryName = sanitize(targetPath, canonical(entry.entryName));
                 // reject writing through a pre-existing symlink inside the target
@@ -775,7 +792,18 @@ module.exports = function (/**String*/ input, /** object */ options) {
                 }
                 // The reverse operation for attr depend on method addFile()
                 const fileAttr = keepOriginalPermission ? entry.header.fileAttr : undefined;
-                filetools.writeFileTo(entryName, content, overwrite, fileAttr);
+                const existing = statTarget(entryName);
+                if (existing) {
+                    if (existing.isDirectory()) throw Utils.Errors.FILE_IN_THE_WAY(`"${entryName}"`);
+                    // written earlier in this same extraction: two entries, one file
+                    const existingId = fileId(existing);
+                    if (existingId && written.has(existingId)) throw Utils.Errors.DUPLICATE_ENTRY(`"${entry.entryName}"`);
+                }
+                // false means a file from before this call was kept (overwrite === false)
+                if (filetools.writeFileTo(entryName, content, overwrite, fileAttr)) {
+                    const writtenId = fileId(statTarget(entryName));
+                    if (writtenId) written.add(writtenId);
+                }
                 try {
                     filetools.fs.utimesSync(entryName, entry.header.time, entry.header.time);
                 } catch (err) {
@@ -818,6 +846,9 @@ module.exports = function (/**String*/ input, /** object */ options) {
             // convert entryName to
             const getPath = (entry) => sanitize(targetPath, pth.normalize(canonical(entry.entryName)));
             const getError = (msg, file) => new Error(msg + ': "' + file + '"');
+
+            // files created by this call (dev:ino), see extractAllTo
+            const written = new Set();
 
             // separate directories from files
             const dirEntries = [];
@@ -867,11 +898,19 @@ module.exports = function (/**String*/ input, /** object */ options) {
                             } else if (!content) {
                                 next(Utils.Errors.CANT_EXTRACT_FILE());
                             } else {
+                                // written earlier in this same extraction: two entries, one file
+                                const existingId = fileId(statTarget(filePath));
+                                if (existingId && written.has(existingId)) {
+                                    return next(Utils.Errors.DUPLICATE_ENTRY(`"${entry.entryName}"`));
+                                }
                                 // The reverse operation for attr depend on method addFile()
                                 const fileAttr = keepOriginalPermission ? entry.header.fileAttr : undefined;
                                 filetools.writeFileToAsync(filePath, content, overwrite, fileAttr, function (succ) {
                                     if (!succ) {
                                         next(getError("Unable to write file", filePath));
+                                    } else {
+                                        const writtenId = fileId(statTarget(filePath));
+                                        if (writtenId) written.add(writtenId);
                                     }
                                     filetools.fs.utimes(filePath, entry.header.time, entry.header.time, function (err_2) {
                                         if (err_2) {
