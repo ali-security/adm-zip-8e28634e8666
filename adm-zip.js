@@ -721,12 +721,15 @@ module.exports = function (/**String*/ input, /** object */ options) {
                 return false;
             }
 
-            for (var entry in _zip.entries) {
+            // iterate the entry objects: `for...in` walked the array's keys (also
+            // enumerable keys inherited from a polluted Object.prototype), so
+            // `entry.isDirectory` never applied and stray keys made test() fail
+            for (var entry of _zip.entries) {
                 try {
                     if (entry.isDirectory) {
                         continue;
                     }
-                    var content = _zip.entries[entry].getData(pass);
+                    var content = entry.getData(pass);
                     if (!content) {
                         return false;
                     }
