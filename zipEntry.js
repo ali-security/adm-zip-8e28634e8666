@@ -132,13 +132,27 @@ module.exports = function (/** object */ options, /*Buffer*/ input) {
                     }
                     return data;
                 } else {
-                    inflater.inflateAsync(function (result) {
-                        if (callback) {
-                            if (!crc32OK(result)) {
-                                callback(result, Utils.Errors.BAD_CRC()); //si added error
-                            } else {
-                                callback(result);
+                    inflater.inflateAsync(function (result, err) {
+                        if (!callback) return;
+                        var crcOK = false;
+                        if (!err) {
+                            // crc32OK throws on a missing or malformed data descriptor. This
+                            // runs on a zlib stream tick, where a throw is uncaught and would
+                            // crash the process, so report it through the callback instead.
+                            try {
+                                crcOK = crc32OK(result);
+                            } catch (e) {
+                                err = e;
                             }
+                        }
+                        if (err) {
+                            // surface inflater/stream failures instead of validating
+                            // the empty placeholder buffer against the CRC
+                            callback(Buffer.alloc(0), err);
+                        } else if (!crcOK) {
+                            callback(result, Utils.Errors.BAD_CRC()); //si added error
+                        } else {
+                            callback(result);
                         }
                     });
                 }
